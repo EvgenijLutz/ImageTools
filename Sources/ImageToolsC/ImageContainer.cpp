@@ -953,6 +953,12 @@ ImageContainer* fn_nullable ImageContainer::_load(const _LoadInfo& info fn_noesc
         return exr;
     } }
     
+    // Try to load as an AVIF image
+    { if (auto exr = _tryLoadAVIF(info, assumedColorProfile, assumeSRGB)) {
+        printf("Image \"%s\" is loaded using libavif - %ld bytes per component\n", imageName, exr->_pixelFormat.getComponentSize());
+        return exr;
+    } }
+    
     // Fallback to stb image
     
     // Prepare variables

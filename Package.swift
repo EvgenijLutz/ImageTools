@@ -12,6 +12,7 @@ let dependencies: [Package.Dependency] = {
         .package(url: "https://github.com/EvgenijLutz/LibPNG.git", from: "1.6.59"),
         .package(url: "https://github.com/EvgenijLutz/LittleCMS.git", from: "2.20.0"),
         .package(url: "https://github.com/EvgenijLutz/ASTCEncoder.git", from: "5.7.0"),
+        .package(url: "https://github.com/EvgenijLutz/LibAVIFDecoder.git", from: "1.4.2"),
     ]
 #else
     [
@@ -20,6 +21,7 @@ let dependencies: [Package.Dependency] = {
         .package(name: "LibPNG", path: "../LibPNG"),
         .package(name: "LittleCMS", path: "../LittleCMS"),
         .package(name: "ASTCEncoder", path: "../ASTCEncoder"),
+        .package(name: "LibAVIFDecoder", path: "../LibAVIFDecoder"),
     ]
 #endif
 }()
@@ -55,7 +57,10 @@ let package = Package(
                 .product(name: "JPEGTurboC", package: "JPEGTurbo"),
                 .product(name: "LibPNGC", package: "LibPNG"),
                 .product(name: "LCMS2C", package: "LittleCMS"),
-                .product(name: "ASTCEncoderC", package: "ASTCEncoder")
+                .product(name: "ASTCEncoderC", package: "ASTCEncoder"),
+                .product(name: "libavif", package: "LibAVIFDecoder"),
+                .product(name: "libdav1d", package: "LibAVIFDecoder"),
+                .product(name: "libyuv", package: "LibAVIFDecoder"),
             ],
             resources: [
                 .process("Resources")

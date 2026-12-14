@@ -1,12 +1,16 @@
 # ImageTools
-Gracefully load and process images to get delightful results. _Because you also deserve to be treated like a princess_ ✨
+Load, process and save images.
+
 This Swift Package provides a collection of tools to load and process image data. Available on `macOS 12`, `iOS 15`, `tvOS 15`, `visionOS 1` and even `watchOS 9`.
+
 ImageTools uses the following libraries:
+
 - [FastTGA](https://github.com/EvgenijLutz/FastTGA) to load _.tga_ images.
 - [JPEGTurbo](https://github.com/EvgenijLutz/JPEGTurbo) (precompiled [libjpeg-turbo](https://github.com/libjpeg-turbo/libjpeg-turbo)) v3.2.1 to load _JPEG_ images.
 - [LibPNG](https://github.com/EvgenijLutz/LibPNG) (precompiled [libpng](https://github.com/pnggroup/libpng)) to load and save _.png_ images.
 - [tinyexr](https://github.com/syoyo/tinyexr) v3.2.0 (vendored) to load _.exr_ images.
-- [stb](https://github.com/nothings/stb) 's stb_image.h v2.3 (vendored) to load other commonly used image files like _.jpg_, _.png_, _.tga_, _.bmp_, _.psd_, _.gif_, _.hdr_ and _.pic_.
+- [LibAVIFDecoder](https://github.com/EvgenijLutz/LibAVIFDecoder) (precompiled [libavif](https://github.com/aomediacodec/libavif)) to load _.avif_ images.
+- [stb](https://github.com/nothings/stb) 's stb_image.h v2.34 (vendored) to load other commonly used image files like _.jpg_, _.png_, _.tga_, _.bmp_, _.psd_, _.gif_, _.hdr_ and _.pic_.
 - [LittleCMS](https://github.com/EvgenijLutz/LittleCMS) (precompiled [Little-CMS](https://github.com/mm2/Little-CMS)) to convert between color profiles.
 - [ASTCEncoder](https://github.com/EvgenijLutz/ASTCEncoder) (precompiled [astc-encoder](https://github.com/ARM-software/astc-encoder)) to convert loaded images into ASTC-compressed textures.
 
@@ -37,7 +41,7 @@ https://github.com/EvgenijLutz/ImageTools.git
 Alternatively, add the package as a dependency in your `Package.swift` file:
 ```swift
 dependencies: [
-    .package(url: "https://github.com/EvgenijLutz/ImageTools.git", from: "1.0.19")
+    .package(url: "https://github.com/EvgenijLutz/ImageTools.git", from: "1.0.21")
 ]
 ```
 
@@ -74,7 +78,6 @@ The Swift wrapper declares the image parameter of `editConsuming` as `consuming`
 
 ## TODOs
 Include the following libraries:
-- [libavif](https://github.com/aomediacodec/libavif)
 - [libwebp](https://github.com/webmproject/libwebp)
 - [OpenEXR](https://github.com/AcademySoftwareFoundation/openexr) or is it overkill and tinyexr is enough?
 - [ImageMagick](https://github.com/ImageMagick/ImageMagick) or is it overkill and ImageTools already provides the needed interface?
