@@ -32,6 +32,14 @@ struct ImageContainerError {
 };
 
 
+/// Transfer function of the input samples. HDR requires explicit PQ or HLG.
+enum class AVIFTransfer: long {
+    automatic,
+    pq,
+    hlg
+};
+
+
 enum class ImagePixelChannel: long {
     /// Red.
     r = 0,
@@ -219,7 +227,49 @@ public:
     static ImageContainer* fn_nullable load(const char* fn_nonnull path fn_noescape, LCMSColorProfile* fn_nullable assumedColorProfile, bool assumeSRGB, ImageToolsError* fn_nullable error fn_noescape = nullptr) SWIFT_NAME(__loadUnsafe(path:_:_:_:)) SWIFT_RETURNS_RETAINED;
     static ImageContainer* fn_nullable load(const void* fn_nonnull buffer fn_noescape, long bufferSize, LCMSColorProfile* fn_nullable assumedColorProfile, bool assumeSRGB, ImageToolsError* fn_nullable error fn_noescape = nullptr) SWIFT_NAME(__loadUnsafe(buffer:size:_:_:_:)) SWIFT_RETURNS_RETAINED;
     
-    long writePNG(const char* fn_nonnull path, float compressionLevel);
+
+    /// Encodes PNG data. Free the returned buffer with free. On failure, the pointer and size are null and zero.
+    /// - Parameter compressionLevel: Clamped to [0, 1] without throwing, from no compression to maximum compression. Defaults to 0.5, also used for NaN. PNG is lossless at every level.
+    /// - Returns: False on failure, including unsupported HDR input. Pass an error pointer for details.
+    bool exportPNG(
+        void* fn_nullable * fn_nonnull outContents,
+        long* fn_nonnull outSize,
+        float compressionLevel = 0.5f,
+        ImageToolsError* fn_nullable error fn_noescape = nullptr
+    ) SWIFT_NAME(__exportPNGUnsafe(_:_:compressionLevel:error:)) SWIFT_UNSAFE;
+
+
+    /// Writes a PNG file to the supplied filesystem path.
+    /// - Parameter compressionLevel: Clamped to [0, 1] without throwing, from no compression to maximum compression. Defaults to 0.5, also used for NaN. PNG is lossless at every level.
+    /// - Returns: False on failure, including unsupported HDR input. Pass an error pointer for details.
+    bool exportPNG(
+        const char* fn_nonnull path,
+        float compressionLevel = 0.5f,
+        ImageToolsError* fn_nullable error fn_noescape = nullptr
+    ) SWIFT_NAME(__exportPNGUnsafe(path:compressionLevel:error:)) SWIFT_UNSAFE;
+
+
+    /// Encodes AVIF data. On success, release outContents with free. On failure, returns false and sets the pointer and size to null and zero.
+    /// - Parameter quality: Clamped to [0, 1] without throwing, from lowest to highest quality. Defaults to 0.9, also used for NaN.
+    /// - Parameter transfer: Use automatic for SDR or specify PQ or HLG for already encoded HDR samples.
+    bool exportAVIF(
+        void* fn_nullable * fn_nonnull outContents,
+        long* fn_nonnull outSize,
+        float quality = 0.9f,
+        AVIFTransfer transfer = AVIFTransfer::automatic,
+        ImageToolsError* fn_nullable error fn_noescape = nullptr
+    ) SWIFT_NAME(__exportAVIFUnsafe(_:_:quality:transfer:error:)) SWIFT_UNSAFE;
+
+
+    /// Writes an AVIF file and returns false on failure.
+    /// - Parameter quality: Clamped to [0, 1] without throwing, from lowest to highest quality. Defaults to 0.9, also used for NaN.
+    /// - Parameter transfer: Use automatic for SDR or specify PQ or HLG for already encoded HDR samples.
+    bool exportAVIF(
+        const char* fn_nonnull path,
+        float quality = 0.9f,
+        AVIFTransfer transfer = AVIFTransfer::automatic,
+        ImageToolsError* fn_nullable error fn_noescape = nullptr
+    ) SWIFT_NAME(__exportAVIFUnsafe(path:quality:transfer:error:)) SWIFT_UNSAFE;
     
     ImagePixelFormat getPixelFormat() SWIFT_COMPUTED_PROPERTY { return _pixelFormat; }
     LCMSColorProfile* fn_nullable getColorProfile() SWIFT_COMPUTED_PROPERTY SWIFT_RETURNS_UNRETAINED { return _colorProfile; }

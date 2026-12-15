@@ -9,7 +9,6 @@
 #include <ImageToolsC/ImageContainer.hpp>
 #include <FastTGAC/FastTGAC.hpp>
 #include <JPEGTurboC/JPEGTurboC.hpp>
-#include <LibPNGC/LibPNGC.hpp>
 #include <LCMS2C/LCMS2C.hpp>
 #include <assert.h>
 #include <cstdlib>
@@ -18,6 +17,7 @@
 #include "sRGB/UInt8SRGBTable.hpp"
 #include "Threading.hpp"
 #include "Timing.hpp"
+#include "PixelInfo.hpp"
 
 #include "stb/stb_image.h"
 #include "tinyexr/tinyexr.h"
@@ -429,46 +429,6 @@ ImagePixel _sampleLanczosZ_general(float x, float y, float z, float a, long widt
 }
 
 
-// MARK: - PixelInfo
-
-template <typename SourceType, typename DestinationType>
-struct PixelInfo {
-    union Value {
-        SourceType sourceTypeValue;
-        unsigned char bytes[sizeof(SourceType)];
-    };
-    Value _value;
-    
-    // Sanity check
-    static_assert(sizeof(Value) == sizeof(SourceType), "Source and destination sizes should match");
-    
-    DestinationType convert(bool littleEndian) const {
-        // Copy the value
-        auto v = _value;
-        
-        // Swap bytes instead of manually bit shift to make the value little endian
-        if (littleEndian == false) {
-            constexpr auto numBytes = sizeof(SourceType);
-            constexpr auto halfSize = numBytes / 2;
-            constexpr auto lastByteIndex = numBytes - 1;
-            for (auto byteIndex = 0; byteIndex < halfSize; byteIndex++) {
-                auto byte0 = v.bytes[byteIndex];
-                auto byte1 = v.bytes[lastByteIndex - byteIndex];
-                v.bytes[byteIndex] = byte1;
-                v.bytes[lastByteIndex - byteIndex] = byte0;
-            }
-        }
-        
-        // Cast to double - takes more space, produces less precision errors
-        auto value = static_cast<double>(v.sourceTypeValue);
-        
-        // Cast to the destination type
-        static auto sourceMax = std::numeric_limits<SourceType>::max();
-        return static_cast<DestinationType>(value / static_cast<double>(sourceMax));
-    }
-};
-
-
 long getPixelComponentTypeSize(PixelComponentType type) {
     long sizes[] = {
         1,
@@ -703,151 +663,6 @@ ImageContainer* fn_nullable ImageContainer::_tryLoadJPEG(const _LoadInfo& info f
 }
 
 
-ImageContainer* fn_nullable ImageContainer::_tryLoadPNG(const _LoadInfo& info fn_noescape) SWIFT_RETURNS_RETAINED {
-    auto isPng = info.usePath ? PNGImage::checkIfPNG(info.path) : PNGImage::checkIfPNG(info.buffer, info.bufferSize);
-    if (isPng == false) {
-        return nullptr;
-    }
-    
-    auto png = info.usePath ? PNGImage::open(info.path) : PNGImage::open(info.buffer, info.bufferSize);
-    if (png == nullptr) {
-        return nullptr;
-    }
-    
-    
-    auto sRGB = png->getIsSRGB();
-    
-    auto numComponents = png->getNumComponents();
-    auto bitsPerComponent = png->getBitsPerComponent();
-    if (bitsPerComponent % 8 != 0) {
-        printf("Unsupported bits per component: %ld\n", bitsPerComponent);
-        PNGImageRelease(png);
-        return nullptr;
-    }
-    
-    auto componentSize = bitsPerComponent / 8;
-    
-    auto pixelComponentType = PixelComponentType::uint8;
-    switch (componentSize) {
-        case 1:
-            pixelComponentType = PixelComponentType::uint8;
-            break;
-            
-        case 2:
-            pixelComponentType = PixelComponentType::float16;
-            break;
-            
-        default:
-            printf("Unsupported component size: %ld\n", componentSize);
-            PNGImageRelease(png);
-            return nullptr;
-    }
-    
-    auto pixelFormat = ImagePixelFormat(pixelComponentType, numComponents);
-    
-    // Copy iCC profile data
-    LCMSColorProfile* fn_nullable colorProfile = nullptr;
-    long iccProfileDataLength = png->getICCPDataLength();
-    if (iccProfileDataLength) {
-        colorProfile = LCMSColorProfile::create(png->getICCPData(), iccProfileDataLength);
-        
-        // Check the sRGB setting
-        auto colorProfileIsSRGB = colorProfile->checkIsSRGB();
-        if (sRGB) {
-            if (colorProfileIsSRGB) {
-                printf("✅ PNG file is saying that its colour profile IS sRGB, LCMSColorProfile tells the same\n");
-            }
-            else {
-                printf("⚠️ PNG file is saying that its colour profile IS sRGB, LCMSColorProfile tells the opposite\n");
-            }
-        }
-        else {
-            if (colorProfileIsSRGB) {
-                printf("⚠️ PNG file is saying that its colour profile IS NOT sRGB, LCMSColorProfile tells the opposite\n");
-            }
-            else {
-                printf("✅ PNG file is saying that its colour profile IS NOT sRGB, LCMSColorProfile tells the same\n");
-            }
-        }
-    }
-    
-    
-    // Get image dimensions
-    auto width = png->getWidth();
-    auto height = png->getHeight();
-    auto depth = 1;
-    
-    
-    // Transfer image contents and colour profile ownership if it's a uint8 image
-    if (componentSize == 1) {
-        auto contents = PNGImage::Unsafe::transferContentsOwnership(png);
-        
-        // Clean up
-        PNGImageRelease(png);
-        
-        return new ImageContainer(pixelFormat, colorProfile, sRGB, false, static_cast<std::byte*>(contents), width, height, depth);
-    }
-    
-    
-    // Copy and convert image data
-    auto contents = std::malloc(width * height * numComponents * componentSize);
-    auto uint16Contents = reinterpret_cast<_Float16*>(contents);
-    std::memset(contents, 0xff, width * height * numComponents * componentSize);
-    
-    auto pngContents = png->getContents();
-    auto pngUint16Contents = reinterpret_cast<const PixelInfo<uint16_t, float>*>(pngContents);
-    
-#if 1
-    if (componentSize == 2) {
-        auto rowComponents = width * numComponents;
-        CONCURRENT_LOOP_START(0, height, y) {
-            auto index = y * rowComponents;
-            auto color = uint16Contents + index;
-            auto pngColor = pngUint16Contents + index;
-            for (auto x = 0; x < rowComponents; x++) {
-                color[x] = pngColor[x].convert(false);
-            }
-        } CONCURRENT_LOOP_END
-    }
-#else
-    auto uint8Contents = reinterpret_cast<uint8_t*>(contents);
-    auto pngUint8Contents = reinterpret_cast<const uint8_t*>(pngContents);
-    for (auto y = 0; y < height; y++) {
-        for (auto x = 0; x < width; x++) {
-            auto index = (y * width + x) * numComponents;
-            switch (componentSize) {
-                case 1: {
-                    auto color = uint8Contents + index;
-                    auto pngColor = pngUint8Contents + index;
-                    for (auto i = 0; i < numComponents; i++) {
-                        color[i] = pngColor[i];
-                    }
-                    break;
-                }
-                    
-                case 2: {
-                    auto color = uint16Contents + index;
-                    auto pngColor = pngUint16Contents + index;
-                    for (auto i = 0; i < numComponents; i++) {
-                        color[i] = pngColor[i].convert(false);
-                    }
-                    break;
-                }
-                    
-                default:
-                    break;
-            }
-        }
-    }
-#endif
-    
-    // Clean up
-    PNGImageRelease(png);
-    
-    return new ImageContainer(pixelFormat, colorProfile, sRGB, false, static_cast<std::byte*>(contents), width, height, depth);
-}
-
-
 ImageContainer* fn_nullable ImageContainer::_tryLoadOpenEXR(const _LoadInfo& info fn_noescape) SWIFT_RETURNS_RETAINED {
     auto path = info.path;
     auto buffer = reinterpret_cast<const unsigned char*>(info.buffer);
@@ -1063,110 +878,6 @@ ImageContainer* fn_nullable ImageContainer::load(const void* fn_nonnull buffer f
         .bufferSize = bufferSize
     };
     return _load(info, assumedColorProfile, assumeSRGB, error);
-}
-
-
-long ImageContainer::writePNG(const char* fn_nonnull path, float compressionLevel) {
-    // Get ICC profile data
-    char* iccData = nullptr;
-    long iccDataLength = 0;
-    if (_colorProfile) {
-        iccDataLength = _colorProfile->getSize();
-        iccData = reinterpret_cast<char*>(std::malloc(iccDataLength));
-        std::memcpy(iccData, _colorProfile->getData(), iccDataLength);
-    }
-    
-    // Output component size
-    auto componentSize = _pixelFormat.getComponentSize();
-    
-    // Prepare image contents
-    std::byte* pngContents = nullptr;
-    if (_pixelFormat.componentType == PixelComponentType::uint8) {
-        // Nothing needs to be converted - pass contents as is
-        pngContents = _contents;
-    }
-    else {
-        // Pixels need to be converted to 16-bit integer values with big-endian byte order
-        componentSize = 2;
-        auto componentsPerRow = _width * _pixelFormat.numComponents;
-        auto rowSize = componentsPerRow * componentSize;
-        auto bufferSize = rowSize * _height;
-        pngContents = static_cast<std::byte*>(std::malloc(bufferSize));
-        
-        union ComponentInfo {
-            uint8_t bytes[2];
-            uint16_t uintValue;
-            _Float16 halfValue;
-            
-            void set(_Float16 value) {
-                auto promotedValue = static_cast<float>(value) * 65535.0f;
-                //if (promotedValue > 65535.0f) {
-                //    promotedValue = 65535.0f;
-                //}
-                uintValue = static_cast<uint16_t>(promotedValue);
-                std::swap(bytes[0], bytes[1]);
-            }
-        };
-        static_assert(sizeof(ComponentInfo) == 2, "Size of ComponentInfo should be 2 bytes");
-        auto pixelBuffer = reinterpret_cast<ComponentInfo*>(pngContents);
-        
-        if (_pixelFormat.componentType == PixelComponentType::float16) {
-            // Copy and convert directly in-place
-            std::memcpy(pngContents, _contents, bufferSize);
-            
-            // TODO: Convert to rec709 if hdr
-            // ...
-            
-            CONCURRENT_LOOP_START(0, _height, y) {
-                auto row = pixelBuffer + componentsPerRow * y;
-                for (auto x = 0; x < componentsPerRow; x++) {
-                    auto pixel = row[x];
-                    pixel.set(pixel.halfValue);
-                    row[x] = pixel;
-                }
-            } CONCURRENT_LOOP_END
-        }
-        else if (_pixelFormat.componentType == PixelComponentType::float32) {
-            auto source = reinterpret_cast<float*>(_contents);
-            // Quantize
-            CONCURRENT_LOOP_START(0, _height, y) {
-                auto sourceRow = source + componentsPerRow * y;
-                auto row = pixelBuffer + componentsPerRow * y;
-                for (auto x = 0; x < componentsPerRow; x++) {
-                    auto value = static_cast<_Float16>(sourceRow[x]);
-                    
-                    // TODO: Convert to rec709 if hdr
-                    // ...
-                    
-                    row[x].set(value);
-                }
-            } CONCURRENT_LOOP_END
-        }
-        else {
-            // Unsupported format
-            std::free(pngContents);
-            std::free(iccData);
-            return -1;
-        }
-    }
-    
-    // Compress and save a png file
-    auto pngImage = PNGImage::createTransferring(pngContents, false, _width, _height, _pixelFormat.numComponents, componentSize * 8, _sRGB, -1, iccData, false, iccDataLength);
-    auto result = pngImage->write(path, compressionLevel);
-    PNGImageRelease(pngImage);
-    
-    // Release image contents if needed
-    if (pngContents != _contents) {
-        std::free(pngContents);
-        pngContents = nullptr;
-    }
-    // Release colour profile if needed
-    if (iccData) {
-        std::free(iccData);
-        iccData = nullptr;
-    }
-    
-    return result;
 }
 
 

@@ -41,6 +41,97 @@ func withImageContainerCallback<T>(_ callback: ImageContainerCallback, action: (
 
 @available(macOS 13.3, iOS 16.4, tvOS 16.4, watchOS 9.4, visionOS 1.0, *)
 public extension ImageContainer {
+    /// Encodes the image as PNG data.
+    /// - Parameter compressionLevel: Clamped to [0, 1] without throwing, from no compression to maximum compression. Defaults to 0.5, also used for NaN. PNG is lossless at every level.
+    /// - Throws: An `ImageToolsError` if export fails, including for unsupported HDR images.
+    func exportPNG(compressionLevel: Float = 0.5) throws -> Data {
+        var contents: UnsafeMutableRawPointer?
+        var size = 0
+        var error = ImageToolsError()
+        guard __exportPNGUnsafe(&contents, &size, compressionLevel: compressionLevel, error: &error), let contents else {
+            throw error
+        }
+
+        // Transfer ownership of the malloc allocation to Data.
+        return Data(bytesNoCopy: contents, count: size, deallocator: .free)
+    }
+
+
+    /// Writes the image as PNG to a local file URL.
+    /// - Parameter compressionLevel: Clamped to [0, 1] without throwing, from no compression to maximum compression. Defaults to 0.5, also used for NaN. PNG is lossless at every level.
+    /// - Throws: An `ImageToolsError` if export fails, including for unsupported HDR images.
+    func exportPNG(to url: URL, compressionLevel: Float = 0.5) throws {
+        guard url.isFileURL else {
+            throw ImageToolsError.other("PNG export requires a file URL")
+        }
+        try exportPNG(to: url.path(percentEncoded: false), compressionLevel: compressionLevel)
+    }
+
+
+    /// Writes the image as PNG to a filesystem path.
+    /// - Parameter compressionLevel: Clamped to [0, 1] without throwing, from no compression to maximum compression. Defaults to 0.5, also used for NaN. PNG is lossless at every level.
+    /// - Throws: An `ImageToolsError` if export fails, including for unsupported HDR images.
+    func exportPNG(to path: String, compressionLevel: Float = 0.5) throws {
+        guard path.isEmpty == false, path.utf8.contains(0) == false else {
+            throw ImageToolsError.other("Invalid PNG file path")
+        }
+        var error = ImageToolsError()
+        let success = path.withCString { cString in
+            __exportPNGUnsafe(path: cString, compressionLevel: compressionLevel, error: &error)
+        }
+        if success == false {
+            throw error
+        }
+    }
+
+
+    /// Encodes the image as AVIF data.
+    /// - Parameter quality: Clamped to [0, 1] without throwing, from lowest to highest quality. Defaults to 0.9, also used for NaN.
+    /// - Parameter transfer: Use automatic for SDR or specify PQ or HLG for already encoded HDR samples.
+    /// - Throws: An `ImageToolsError` if export fails.
+    func exportAVIF(quality: Float = 0.9, transfer: AVIFTransfer = .automatic) throws -> Data {
+        var contents: UnsafeMutableRawPointer?
+        var size = 0
+        var error = ImageToolsError()
+        guard __exportAVIFUnsafe(&contents, &size, quality: quality, transfer: transfer, error: &error), let contents else {
+            throw error
+        }
+
+        // Transfer ownership of the malloc allocation to Data.
+        return Data(bytesNoCopy: contents, count: size, deallocator: .free)
+    }
+
+
+    /// Writes the image as AVIF to a local file URL.
+    /// - Parameter quality: Clamped to [0, 1] without throwing, from lowest to highest quality. Defaults to 0.9, also used for NaN.
+    /// - Parameter transfer: Use automatic for SDR or specify PQ or HLG for already encoded HDR samples.
+    /// - Throws: An `ImageToolsError` if export fails.
+    func exportAVIF(to url: URL, quality: Float = 0.9, transfer: AVIFTransfer = .automatic) throws {
+        guard url.isFileURL else {
+            throw ImageToolsError.other("AVIF export requires a file URL")
+        }
+        try exportAVIF(to: url.path(percentEncoded: false), quality: quality, transfer: transfer)
+    }
+
+
+    /// Writes the image as AVIF to a filesystem path.
+    /// - Parameter quality: Clamped to [0, 1] without throwing, from lowest to highest quality. Defaults to 0.9, also used for NaN.
+    /// - Parameter transfer: Use automatic for SDR or specify PQ or HLG for already encoded HDR samples.
+    /// - Throws: An `ImageToolsError` if export fails.
+    func exportAVIF(to path: String, quality: Float = 0.9, transfer: AVIFTransfer = .automatic) throws {
+        guard path.isEmpty == false, path.utf8.contains(0) == false else {
+            throw ImageToolsError.other("Invalid AVIF file path")
+        }
+        var error = ImageToolsError()
+        let success = path.withCString { cString in
+            __exportAVIFUnsafe(path: cString, quality: quality, transfer: transfer, error: &error)
+        }
+        if success == false {
+            throw error
+        }
+    }
+
+
     /// Loads an image from a path.
     ///
     /// - Parameter path: Path to load image from.
