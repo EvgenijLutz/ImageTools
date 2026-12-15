@@ -66,10 +66,7 @@ ImageContainer* fn_nullable ImageContainer::_tryLoadAVIF(const _LoadInfo& info f
         return nullptr;
     }
 
-    auto transfer = image->transferCharacteristics;
-    auto primaries = image->colorPrimaries;
-    bool hdr = transfer == AVIF_TRANSFER_CHARACTERISTICS_PQ || transfer == AVIF_TRANSFER_CHARACTERISTICS_HLG;
-    bool sRGB = assumeSRGB;
+    auto color = ImageColorDescription::fromCICP(image->transferCharacteristics, image->colorPrimaries);
     LCMSColorProfile* colorProfile = nullptr;
 
     // Validate the embedded ICC profile before copying it out of the decoder.
@@ -78,25 +75,22 @@ ImageContainer* fn_nullable ImageContainer::_tryLoadAVIF(const _LoadInfo& info f
         if (profile) {
             cmsCloseProfile(profile);
             colorProfile = LCMSColorProfile::create(image->icc.data, static_cast<long>(image->icc.size));
-            sRGB = colorProfile->checkIsSRGB();
         }
     }
 
-    // Without a usable ICC profile, use the AVIF color metadata to identify or rule out sRGB. Inconclusive metadata falls back to the caller's assumptions.
-    if (colorProfile == nullptr) {
-        if ((transfer != AVIF_TRANSFER_CHARACTERISTICS_UNSPECIFIED && transfer != AVIF_TRANSFER_CHARACTERISTICS_SRGB) ||
-            (primaries != AVIF_COLOR_PRIMARIES_UNSPECIFIED && primaries != AVIF_COLOR_PRIMARIES_BT709)) {
-            sRGB = false;
-        }
-        else if (transfer == AVIF_TRANSFER_CHARACTERISTICS_SRGB && primaries == AVIF_COLOR_PRIMARIES_BT709) {
-            sRGB = true;
-        }
-        else {
+    // Never infer linear light merely because a PQ or HLG image lacks an ICC profile.
+    if (image->transferCharacteristics == AVIF_TRANSFER_CHARACTERISTICS_UNSPECIFIED) {
+        if (colorProfile == nullptr && image->colorPrimaries == AVIF_COLOR_PRIMARIES_UNSPECIFIED) {
             colorProfile = LCMSColorProfileRetain(assumedColorProfile);
         }
+        auto fallback = ImageColorDescription::fromProfile(colorProfile, assumeSRGB);
+        color.transferFunction = fallback.transferFunction;
+        if (image->colorPrimaries == AVIF_COLOR_PRIMARIES_UNSPECIFIED) {
+            color.primaries = fallback.primaries;
+        }
     }
 
-    return new ImageContainer(pixelFormat, colorProfile, sRGB, hdr, static_cast<std::byte*>(contents.release()), rgb.width, rgb.height, 1);
+    return new ImageContainer(pixelFormat, colorProfile, color, static_cast<std::byte*>(contents.release()), rgb.width, rgb.height, 1);
 }
 
 
@@ -104,7 +98,7 @@ bool ImageContainer::exportAVIF(
     void* fn_nullable * fn_nonnull outContents,
     long* fn_nonnull outSize,
     float quality,
-    AVIFTransfer transfer,
+    const HDRExportOptions* fn_nullable hdrOptions,
     ImageToolsError* fn_nullable error fn_noescape
 ) {
     // Publish the buffer and its size only after encoding succeeds, so every early return leaves both outputs empty.
@@ -124,46 +118,38 @@ bool ImageContainer::exportAVIF(
         return fail("Unsupported AVIF component type");
     }
 
-    // The container records HDR without distinguishing PQ from HLG. Only the caller knows which transfer function the samples use.
-    if ((_hdr && transfer != AVIFTransfer::pq && transfer != AVIFTransfer::hlg) || (_hdr == false && transfer != AVIFTransfer::automatic)) {
-        return fail("Specify PQ or HLG for HDR images and automatic for SDR images");
+    ImageColorDescription color;
+    if (_resolveExportColor(hdrOptions, color, error) == false) {
+        return false;
     }
 
     // libavif uses a 32-bit packed stride. Check both the source and converted image sizes before multiplying by height.
-    auto floating = type != PixelComponentType::uint8;
-    auto rowBytes = static_cast<uint64_t>(_width) * channels * (floating ? 2 : 1);
+    auto wide = getHDR() || type != PixelComponentType::uint8;
+    auto rowBytes = static_cast<uint64_t>(_width) * channels * (wide ? 2 : 1);
     auto sourceStride = static_cast<uint64_t>(_width) * _pixelFormat.getSize();
-    if (rowBytes > UINT32_MAX || static_cast<uint64_t>(_height) > LONG_MAX / sourceStride) {
+    if (rowBytes > UINT32_MAX || static_cast<uint64_t>(_height) > LONG_MAX / std::max(rowBytes, sourceStride)) {
         return fail("Image is too large for AVIF export");
     }
 
     // Grayscale needs only a luma plane. For color, 4:4:4 keeps chroma at full resolution. libavif stores alpha separately in either case.
     auto format = channels <= 2 ? AVIF_PIXEL_FORMAT_YUV400 : AVIF_PIXEL_FORMAT_YUV444;
-    auto image = std::unique_ptr<avifImage, decltype(&avifImageDestroy)>(avifImageCreate(static_cast<uint32_t>(_width), static_cast<uint32_t>(_height), floating ? 12 : 8, format), avifImageDestroy);
+    auto image = std::unique_ptr<avifImage, decltype(&avifImageDestroy)>(avifImageCreate(static_cast<uint32_t>(_width), static_cast<uint32_t>(_height), wide ? 12 : 8, format), avifImageDestroy);
     if (image == nullptr) {
         return fail("Could not allocate AVIF image");
     }
 
     // Preserve the profile and describe the existing samples without applying a second transfer function.
-    if (_colorProfile) {
+    if (_colorProfile && getHDR() == false) {
         auto size = _colorProfile->getSize();
         if (size <= 0 || avifImageSetProfileICC(image.get(), reinterpret_cast<const uint8_t*>(_colorProfile->getData()), size) != AVIF_RESULT_OK) {
             return fail("Could not embed AVIF color profile");
         }
     }
-    if (_hdr) {
-        image->transferCharacteristics = transfer == AVIFTransfer::pq ? AVIF_TRANSFER_CHARACTERISTICS_PQ : AVIF_TRANSFER_CHARACTERISTICS_HLG;
-    }
-    else if (_sRGB) {
-        image->colorPrimaries = AVIF_COLOR_PRIMARIES_BT709;
-        image->transferCharacteristics = AVIF_TRANSFER_CHARACTERISTICS_SRGB;
-    }
-    else if (_colorProfile == nullptr) {
-        image->transferCharacteristics = AVIF_TRANSFER_CHARACTERISTICS_LINEAR;
-    }
+    image->colorPrimaries = static_cast<avifColorPrimaries>(color.primaries);
+    image->transferCharacteristics = static_cast<avifTransferCharacteristics>(color.transferFunction);
 
-    // These coefficients control RGB-to-YUV conversion independently of the transfer function above.
-    image->matrixCoefficients = AVIF_MATRIX_COEFFICIENTS_BT709;
+    // Matrix coefficients describe RGB-to-YUV conversion independently of the transfer function.
+    image->matrixCoefficients = color.primaries == ImageColorPrimaries::bt2020 ? AVIF_MATRIX_COEFFICIENTS_BT2020_NCL : AVIF_MATRIX_COEFFICIENTS_BT709;
 
     avifRGBImage rgb;
     avifRGBImageSetDefaults(&rgb, image.get());
@@ -172,9 +158,9 @@ bool ImageContainer::exportAVIF(
     rgb.rowBytes = static_cast<uint32_t>(rowBytes);
     rgb.pixels = reinterpret_cast<uint8_t*>(_contents);
 
-    // Reuse packed 8-bit pixels directly. Quantize floating-point samples into native-endian 12-bit values in 16-bit slots.
+    // Reuse packed 8-bit pixels directly. Quantize HDR and floating-point samples into native-endian 12-bit values in 16-bit slots.
     std::unique_ptr<void, decltype(&std::free)> converted(nullptr, std::free);
-    if (floating) {
+    if (wide) {
         converted.reset(std::malloc(rowBytes * _height));
         if (converted == nullptr) {
             return fail("Could not allocate AVIF conversion buffer");
@@ -182,8 +168,7 @@ bool ImageContainer::exportAVIF(
         auto samples = static_cast<uint16_t*>(converted.get());
         auto count = rowBytes * _height / sizeof(uint16_t);
         for (size_t i = 0; i < count; i++) {
-            float value = type == PixelComponentType::float16 ? static_cast<float>(reinterpret_cast<const _Float16*>(_contents)[i]) : reinterpret_cast<const float*>(_contents)[i];
-            samples[i] = static_cast<uint16_t>(std::round(std::fmin(1.0f, std::fmax(0.0f, value)) * 4095.0f));
+            samples[i] = _exportSample(i, 4095, hdrOptions);
         }
         rgb.pixels = static_cast<uint8_t*>(converted.get());
     }
@@ -229,13 +214,13 @@ bool ImageContainer::exportAVIF(
 bool ImageContainer::exportAVIF(
     const char* fn_nonnull path,
     float quality,
-    AVIFTransfer transfer,
+    const HDRExportOptions* fn_nullable hdrOptions,
     ImageToolsError* fn_nullable error fn_noescape
 ) {
     // Finish encoding before opening the destination so encoding failures leave existing files intact.
     void* contents = nullptr;
     long size = 0;
-    if (exportAVIF(&contents, &size, quality, transfer, error) == false) {
+    if (exportAVIF(&contents, &size, quality, hdrOptions, error) == false) {
         return false;
     }
     auto buffer = std::unique_ptr<void, decltype(&std::free)>(contents, std::free);

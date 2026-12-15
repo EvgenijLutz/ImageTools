@@ -12,6 +12,9 @@
 #include <LCMS2C/LCMS2C.hpp>
 #include <assert.h>
 #include <cstdlib>
+#include <cstring>
+#include <cmath>
+#include <climits>
 #include <algorithm>
 
 #include "sRGB/UInt8SRGBTable.hpp"
@@ -517,17 +520,109 @@ ImageContainer* fn_nonnull ImageContainerCollection::get(long index) const SWIFT
 
 // MARK: - ImageContainer
 
-ImageContainer::ImageContainer(ImagePixelFormat pixelFormat, LCMSColorProfile* fn_nullable colorProfile, bool sRGB, bool hdr, std::byte* fn_nonnull contents, long width, long height, long depth):
+const HDRExportOptions HDRExportOptions::defaultAssumptions = { 203.0f, ImageColorPrimaries::bt709 };
+
+
+ImageColorDescription ImageColorDescription::fromCICP(int transfer, int primaries) {
+    auto function = static_cast<ImageTransferFunction>(transfer);
+    switch (function) {
+        case ImageTransferFunction::linear:
+        case ImageTransferFunction::sRGB:
+        case ImageTransferFunction::bt709:
+        case ImageTransferFunction::pq:
+        case ImageTransferFunction::hlg:
+            break;
+        default:
+            function = ImageTransferFunction::unspecified;
+    }
+    auto gamut = static_cast<ImageColorPrimaries>(primaries);
+    if (gamut != ImageColorPrimaries::bt709 && gamut != ImageColorPrimaries::displayP3 && gamut != ImageColorPrimaries::bt2020) {
+        gamut = ImageColorPrimaries::unspecified;
+    }
+    return { function, gamut, function == ImageTransferFunction::pq || function == ImageTransferFunction::hlg };
+}
+
+
+ImageColorDescription ImageColorDescription::fromProfile(LCMSColorProfile* fn_nullable profile, bool assumeSRGB) {
+    if (profile ? profile->checkIsSRGB() : assumeSRGB) {
+        return { ImageTransferFunction::sRGB, ImageColorPrimaries::bt709, false };
+    }
+    return { profile ? ImageTransferFunction::unspecified : ImageTransferFunction::linear, ImageColorPrimaries::unspecified, false };
+}
+
+
+bool ImageContainer::_resolveExportColor(const HDRExportOptions* fn_nullable options, ImageColorDescription& output, ImageToolsError* fn_nullable error) {
+    output = _colorDescription;
+    if (getHDR() == false) {
+        return true;
+    }
+
+    // Only scene-linear values need luminance scaling. PQ and HLG already contain encoded signal values.
+    if (getLinear()) {
+        if (options == nullptr || std::isfinite(options->referenceWhiteNits) == false || options->referenceWhiteNits <= 0) {
+            ImageToolsError::set(error, "Linear HDR export requires a finite, positive reference white in nits");
+            return false;
+        }
+        output.transferFunction = ImageTransferFunction::pq;
+    }
+    else if (output.transferFunction != ImageTransferFunction::pq && output.transferFunction != ImageTransferFunction::hlg) {
+        ImageToolsError::set(error, "Unknown HDR transfer function");
+        return false;
+    }
+    if (output.primaries == ImageColorPrimaries::unspecified && options) {
+        output.primaries = options->primaries;
+    }
+    if (output.primaries != ImageColorPrimaries::bt709 && output.primaries != ImageColorPrimaries::bt2020 && output.primaries != ImageColorPrimaries::displayP3) {
+        ImageToolsError::set(error, "HDR export requires known color primaries or a fallback");
+        return false;
+    }
+    return true;
+}
+
+
+uint16_t ImageContainer::_exportSample(size_t index, uint16_t maximum, const HDRExportOptions* fn_nullable options) {
+    double value;
+    switch (_pixelFormat.componentType) {
+        case PixelComponentType::uint8:
+            value = reinterpret_cast<const uint8_t*>(_contents)[index] / 255.0;
+            break;
+        case PixelComponentType::float16:
+            value = reinterpret_cast<const _Float16*>(_contents)[index];
+            break;
+        default:
+            value = reinterpret_cast<const float*>(_contents)[index];
+    }
+
+    // Alpha represents coverage in both gray-alpha and RGBA. Never apply a color transfer function to it.
+    auto channels = _pixelFormat.numComponents;
+    bool alpha = (channels == 2 || channels == 4) && (index + 1) % channels == 0;
+    if (getHDR() && getLinear() && options && alpha == false) {
+        // BT.2100 inverse PQ EOTF. Normalize absolute luminance before clipping to preserve highlights above linear white.
+        constexpr double m1 = 2610.0 / 16384.0;
+        constexpr double m2 = 2523.0 / 32.0;
+        constexpr double c1 = 3424.0 / 4096.0;
+        constexpr double c2 = 2413.0 / 128.0;
+        constexpr double c3 = 2392.0 / 128.0;
+        auto luminance = std::fmin(1.0, std::fmax(0.0, value * options->referenceWhiteNits / 10000.0));
+        auto power = std::pow(luminance, m1);
+        value = std::pow((c1 + c2 * power) / (1.0 + c3 * power), m2);
+    }
+    return static_cast<uint16_t>(std::round(std::fmin(1.0, std::fmax(0.0, value)) * maximum));
+}
+
+
+ImageContainer::ImageContainer(ImagePixelFormat pixelFormat, LCMSColorProfile* fn_nullable colorProfile, ImageColorDescription colorDescription, std::byte* fn_nonnull contents, long width, long height, long depth):
 _referenceCounter(1),
 _pixelFormat(pixelFormat),
 _colorProfile(colorProfile),
-_sRGB(sRGB),
-_hdr(hdr),
+_colorDescription(colorDescription),
 _contents(contents),
 _width(width),
 _height(height),
 _depth(depth) {
-    //
+    if (colorDescription.transferFunction == ImageTransferFunction::pq || colorDescription.transferFunction == ImageTransferFunction::hlg) {
+        _colorDescription.hdr = true;
+    }
 }
 
 
@@ -548,18 +643,18 @@ ImageContainer* fn_nonnull ImageContainer::create(const void* fn_nonnull content
     std::memcpy(buffer, contents, size);
     
     return new ImageContainer(pixelFormat,
-                              nullptr, false, false,
+                              nullptr, ImageColorDescription::fromProfile(nullptr, false),
                               static_cast<std::byte*>(buffer), width, height, 1);
 }
 
 
-ImageContainer* fn_nonnull ImageContainer::create(ImagePixelFormat pixelFormat, LCMSColorProfile* fn_nullable colorProfile, bool sRGB, bool hdr, long width, long height, long depth) {
+ImageContainer* fn_nonnull ImageContainer::create(ImagePixelFormat pixelFormat, LCMSColorProfile* fn_nullable colorProfile, ImageColorDescription colorDescription, long width, long height, long depth) {
     width = std::max(1l, width);
     height = std::max(1l, height);
     depth = std::max(1l, depth);
     auto contentsSize = width * height * depth * pixelFormat.getSize();
     auto contents = std::malloc(contentsSize);
-    return new ImageContainer(pixelFormat, LCMSColorProfileRetain(colorProfile), sRGB, hdr, static_cast<std::byte*>(contents), width, height, depth);
+    return new ImageContainer(pixelFormat, LCMSColorProfileRetain(colorProfile), colorDescription, static_cast<std::byte*>(contents), width, height, depth);
 }
 
 
@@ -569,7 +664,7 @@ ImageContainer* fn_nonnull ImageContainer::createRGBA8Unorm(long width, long hei
     auto contents = std::malloc(contentsSize);
     std::memset(contents, 0xFF, contentsSize);
     
-    return new ImageContainer(pixelFormat, nullptr, true, false, static_cast<std::byte*>(contents), width, height, 1);
+    return new ImageContainer(pixelFormat, nullptr, ImageColorDescription::fromProfile(nullptr, true), static_cast<std::byte*>(contents), width, height, 1);
 }
 
 
@@ -610,8 +705,6 @@ ImageContainer* fn_nullable ImageContainer::_tryLoadTGA(const _LoadInfo& info fn
     auto height = tga->getHeight();
     auto numComponents = tga->getNumComponents();
     auto pixelFormat = ImagePixelFormat(PixelComponentType::uint8, numComponents);
-    // Assume non-hdr since TGA does not support it
-    auto hdr = false;
     
     // Transfer contents to reduce memory footprint
 #if 1
@@ -625,7 +718,7 @@ ImageContainer* fn_nullable ImageContainer::_tryLoadTGA(const _LoadInfo& info fn
     TGAImageRelease(tga);
     
     // Extract TGA image contents
-    return new ImageContainer(pixelFormat, LCMSColorProfileRetain(assumedColorProfile), assumeSRGB, hdr, static_cast<std::byte*>(contents), width, height, 1);
+    return new ImageContainer(pixelFormat, LCMSColorProfileRetain(assumedColorProfile), ImageColorDescription::fromProfile(assumedColorProfile, assumeSRGB), static_cast<std::byte*>(contents), width, height, 1);
 }
 
 
@@ -654,7 +747,7 @@ ImageContainer* fn_nullable ImageContainer::_tryLoadJPEG(const _LoadInfo& info f
     auto contentsSize = width * height * pixelFormat.getSize();
     auto contents = std::malloc(contentsSize);
     std::memcpy(contents, jpeg->getContents(), contentsSize);
-    auto image = new ImageContainer(pixelFormat, LCMSColorProfileRetain(assumedColorProfile), assumeSRGB, false, static_cast<std::byte*>(contents), width, height, 1);
+    auto image = new ImageContainer(pixelFormat, LCMSColorProfileRetain(assumedColorProfile), ImageColorDescription::fromProfile(assumedColorProfile, assumeSRGB), static_cast<std::byte*>(contents), width, height, 1);
     
     // Clean up
     JPEGImageRelease(jpeg);
@@ -683,7 +776,7 @@ ImageContainer* fn_nullable ImageContainer::_tryLoadOpenEXR(const _LoadInfo& inf
     }
     
     // Get EXR header
-    EXRHeader header;
+    EXRHeader header{};
     const char* err = nullptr;
     result = info.usePath ? ParseEXRHeaderFromFile(&header, &version, path, &err) : ParseEXRHeaderFromMemory(&header, &version, buffer, bufferSize, &err);
     if (result != TINYEXR_SUCCESS) {
@@ -705,38 +798,44 @@ ImageContainer* fn_nullable ImageContainer::_tryLoadOpenEXR(const _LoadInfo& inf
         if (err) {
             fprintf(stderr, "ERR : %s\n", err);
             FreeEXRErrorMessage(err);
-            FreeEXRHeader(&header);
         }
+        FreeEXRHeader(&header);
         return nullptr;
     }
-    
-    // Cast image data to float16
-    auto contents = std::malloc(width * height * header.num_channels * sizeof(_Float16));
-    auto imageContents = reinterpret_cast<_Float16*>(contents);
-    for (auto y = 0; y < height; y++) {
-        for (auto x = 0; x < width; x++) {
-            for (auto i = 0; i < header.num_channels; i++) {
-                auto source = (y * width + x) * 4 + i;
-                auto destination = (y * width + x) * header.num_channels + i;
-                imageContents[destination] = exrContents[source];
+
+    // OpenEXR stores eight little-endian xy coordinates (red, green, blue and white). Only identify known D65 gamuts.
+    auto primaries = ImageColorPrimaries::unspecified;
+    for (int i = 0; i < header.num_custom_attributes; i++) {
+        const auto& attribute = header.custom_attributes[i];
+        if (std::strcmp(attribute.name, "chromaticities") != 0 || attribute.size != 8 * sizeof(float) || attribute.value == nullptr) {
+            continue;
+        }
+        float xy[8];
+        std::memcpy(xy, attribute.value, sizeof(xy));
+        auto matches = [&](float rx, float ry, float gx, float gy, float bx, float by) {
+            float reference[] = { rx, ry, gx, gy, bx, by, 0.3127f, 0.3290f };
+            for (int j = 0; j < 8; j++) {
+                if (std::isfinite(xy[j]) == false || std::abs(xy[j] - reference[j]) > 0.001f) {
+                    return false;
+                }
             }
+            return true;
+        };
+        if (matches(0.64f, 0.33f, 0.30f, 0.60f, 0.15f, 0.06f)) {
+            primaries = ImageColorPrimaries::bt709;
+        }
+        else if (matches(0.68f, 0.32f, 0.265f, 0.69f, 0.15f, 0.06f)) {
+            primaries = ImageColorPrimaries::displayP3;
+        }
+        else if (matches(0.708f, 0.292f, 0.170f, 0.797f, 0.131f, 0.046f)) {
+            primaries = ImageColorPrimaries::bt2020;
         }
     }
-    
-    // Create image container
-    auto pixelFormat = ImagePixelFormat(PixelComponentType::float16, header.num_channels);
-    
-    // Assume Rec. 709 color profile
-    auto rec709 = LCMSColorProfile::createRec709();
-    
-    // Create container
-    auto container = new ImageContainer(pixelFormat, rec709, false, true, static_cast<std::byte*>(contents), width, height, depth);
-    
-    // Clean up
-    std::free(exrContents);
     FreeEXRHeader(&header);
-    
-    return container;
+
+    // LoadEXR always returns packed RGBA floats, irrespective of the number of source channels.
+    auto format = ImagePixelFormat(PixelComponentType::float32, 4);
+    return new ImageContainer(format, nullptr, { ImageTransferFunction::linear, primaries, true }, reinterpret_cast<std::byte*>(exrContents), width, height, depth);
 }
 
 
@@ -757,7 +856,7 @@ ImageContainer* fn_nullable ImageContainer::_load(const _LoadInfo& info fn_noesc
     } }
     
     // Try to load as a PNG image
-    { if (auto png = _tryLoadPNG(info)) {
+    { if (auto png = _tryLoadPNG(info, assumedColorProfile, assumeSRGB)) {
         printf("Image \"%s\" is loaded using LibPNG - %ld bytes per component\n", imageName, png->_pixelFormat.getComponentSize());
         return png;
     } }
@@ -825,6 +924,12 @@ ImageContainer* fn_nullable ImageContainer::_load(const _LoadInfo& info fn_noesc
         return nullptr;
     }
     
+    // Radiance samples are already linear floats. Preserve their dynamic range without narrowing to half precision.
+    if (isHdr) {
+        auto format = ImagePixelFormat(PixelComponentType::float32, numComponents);
+        return new ImageContainer(format, nullptr, { ImageTransferFunction::linear, ImageColorPrimaries::unspecified, true }, reinterpret_cast<std::byte*>(components), width, height, 1);
+    }
+
     auto pixelFormat = ImagePixelFormat(is16Bit ? PixelComponentType::float16 : PixelComponentType::uint8, numComponents);
     
     // Copy pixel information
@@ -858,7 +963,7 @@ ImageContainer* fn_nullable ImageContainer::_load(const _LoadInfo& info fn_noesc
     LCMSColorProfile* fn_nullable colorProfile = LCMSColorProfileRetain(assumedColorProfile);
     
     printf("Image \"%s\" is loaded using stb_image - %ld bytes per component\n", imageName, pixelFormat.getComponentSize());
-    return new ImageContainer(pixelFormat, colorProfile, sRGB, isHdr, static_cast<std::byte*>(contents), width, height, 1);
+    return new ImageContainer(pixelFormat, colorProfile, ImageColorDescription::fromProfile(colorProfile, sRGB), static_cast<std::byte*>(contents), width, height, 1);
 }
 
 
@@ -893,10 +998,7 @@ void ImageContainer::_assignColorProfile(LCMSColorProfile* fn_nullable colorProf
     // Assign new colour profile
     _colorProfile = LCMSColorProfileRetain(colorProfile);
     
-    // Check if colour profile is sRGB
-    if (_colorProfile) {
-        _sRGB = _colorProfile->checkIsSRGB();
-    }
+    _colorDescription = ImageColorDescription::fromProfile(_colorProfile, false);
 }
 
 
@@ -906,7 +1008,9 @@ bool ImageContainer::_convertColorProfile(LCMSColorProfile* fn_nullable colorPro
         return true;
     }
     
-    ::_convertColorProfile(colorProfile, _colorProfile, _width, _height, _contents, _pixelFormat, _hdr);
+    if (getHDR() || ::_convertColorProfile(colorProfile, _colorProfile, _width, _height, _contents, _pixelFormat, false) == false) {
+        return false;
+    }
     
     // Apply colour profile
     _assignColorProfile(colorProfile);
@@ -1480,6 +1584,10 @@ for (auto z = 0; z < _depth; z++) { \
 
 
 void ImageContainer::_resample(ResamplingAlgorithm algorithm, float quality, long width, long height, long depth, bool renormalize, void* fn_nullable userInfo fn_noescape, ImageToolsProgressCallback fn_nullable progressCallback fn_noescape) {
+    if (getHDR()) {
+        return;
+    }
+
     switch (algorithm) {
         case ResamplingAlgorithm::lanczos:
             _resampleLanczos(quality, width, height, depth, renormalize);
@@ -1492,9 +1600,13 @@ void ImageContainer::_resample(ResamplingAlgorithm algorithm, float quality, lon
 
 
 void ImageContainer::_sRGBToLinear(bool preserveAlpha) {
+    if (getHDR()) {
+        return;
+    }
+
     LCMSColorProfileRelease(_colorProfile);
     _colorProfile = nullptr;
-    _sRGB = false;
+    _colorDescription.transferFunction = ImageTransferFunction::linear;
     
     auto numPixels = _width * _height * _depth;
     auto totalComponents = _width * _height * _depth * _pixelFormat.numComponents;
@@ -1662,9 +1774,13 @@ void ImageContainer::_sRGBToLinear(bool preserveAlpha) {
 
 
 void ImageContainer::_linearToSRGB(bool preserveAlpha) {
+    if (getHDR()) {
+        return;
+    }
+
     LCMSColorProfileRelease(_colorProfile);
     _colorProfile = nullptr;
-    _sRGB = true;
+    _colorDescription = ImageColorDescription::fromProfile(nullptr, true);
     
     //printUInt8Table();
     
@@ -1805,9 +1921,13 @@ void ImageContainer::_linearToSRGB(bool preserveAlpha) {
 
 
 void ImageContainer::_sRGBToFloat16Linear(bool preserveAlpha) {
+    if (getHDR()) {
+        return;
+    }
+
     LCMSColorProfileRelease(_colorProfile);
     _colorProfile = nullptr;
-    _sRGB = false;
+    _colorDescription.transferFunction = ImageTransferFunction::linear;
     
     if (_pixelFormat.componentType == PixelComponentType::uint8) {
         auto destinationPixelSize = _pixelFormat.numComponents * getPixelComponentTypeSize(PixelComponentType::float16);
@@ -1860,9 +1980,13 @@ void ImageContainer::_sRGBToFloat16Linear(bool preserveAlpha) {
 
 
 void ImageContainer::_linearToUInt8sRGB(bool preserveAlpha) {
+    if (getHDR()) {
+        return;
+    }
+
     LCMSColorProfileRelease(_colorProfile);
     _colorProfile = nullptr;
-    _sRGB = true;
+    _colorDescription = ImageColorDescription::fromProfile(nullptr, true);
     
     auto numPixels = _width * _height * _depth;
     auto totalComponents = _width * _height * _depth * _pixelFormat.numComponents;
@@ -2004,7 +2128,7 @@ ImageContainer* fn_nonnull ImageContainer::copy() {
     auto colorProfile = LCMSColorProfileRetain(_colorProfile);
     
     // Create a new ImageContainer instance
-    return new ImageContainer(_pixelFormat, colorProfile, _sRGB, _hdr, contentsCopy, _width, _height, _depth);
+    return new ImageContainer(_pixelFormat, colorProfile, _colorDescription, contentsCopy, _width, _height, _depth);
 }
 
 
@@ -2015,7 +2139,7 @@ ImageContainer* fn_nullable ImageContainer::extractImageChannel(long channel) SW
     }
     
     auto format = ImagePixelFormat(_pixelFormat.componentType, 1);
-    auto image = ImageContainer::create(format, _colorProfile, _sRGB, _hdr, _width, _height, _depth);
+    auto image = ImageContainer::create(format, _colorProfile, _colorDescription, _width, _height, _depth);
     image->_setChannel(0, this, channel, nullptr);
     return image;
 }
@@ -2034,6 +2158,10 @@ ImageContainer* fn_nonnull ImageContainer::createPromoted(PixelComponentType com
 
 
 ImageContainer* fn_nullable ImageContainer::createResampled(ResamplingAlgorithm algorithm, float quality, long width, long height, long depth, bool renormalize, ImageToolsError* fn_nullable error fn_noescape, void* fn_nullable userInfo fn_noescape, ImageToolsProgressCallback fn_nullable progressCallback fn_noescape) {
+    if (getHDR()) {
+        ImageToolsError::set(error, "HDR resampling is unsupported");
+        return nullptr;
+    }
     auto imageCopy = copy();
     imageCopy->_resample(algorithm, quality, width, height, depth, renormalize, userInfo, progressCallback);
     return imageCopy;
@@ -2093,8 +2221,11 @@ ASTCImage* fn_nullable ImageContainer::createASTCCompressed(ASTCBlockSize blockS
     
     // Create an image to compress
     auto integerComponents = _pixelFormat.componentType == PixelComponentType::uint8;
-    auto linear = _colorProfile == nullptr && _sRGB == false;
-    auto rawImage = ASTCRawImage::create(reinterpret_cast<char*>(_contents), _width, _height, _depth, _pixelFormat.numComponents, _pixelFormat.getComponentSize(), integerComponents, true, linear, _hdr, containsAlpha, ldrAlpha, normalMap, error);
+    if (getHDR() && getLinear() == false) {
+        return nullptr;
+    }
+    auto linear = getLinear();
+    auto rawImage = ASTCRawImage::create(reinterpret_cast<char*>(_contents), _width, _height, _depth, _pixelFormat.numComponents, _pixelFormat.getComponentSize(), integerComponents, true, linear, getHDR(), containsAlpha, ldrAlpha, normalMap, error);
     if (rawImage == nullptr) {
         //printf("Could not create an ASTCRawImage: %s\n", error.getErrorMessage());
         return nullptr;

@@ -26,17 +26,50 @@ enum ImageContainerErrorCode: long {
 };
 
 
-struct ImageContainerError {
+struct ImageContainerError final {
     ImageContainerErrorCode code;
     char description[64];
 };
 
 
-/// Transfer function of the input samples. HDR requires explicit PQ or HLG.
-enum class AVIFTransfer: long {
-    automatic,
-    pq,
-    hlg
+/// Numeric values match the CICP codes used by PNG and AVIF.
+enum class ImageTransferFunction: long {
+    unspecified = 2,
+    linear = 8,
+    sRGB = 13,
+    bt709 = 1,
+    pq = 16,
+    hlg = 18
+};
+
+
+enum class ImageColorPrimaries: long {
+    unspecified = 2,
+    bt709 = 1,
+    displayP3 = 12,
+    bt2020 = 9
+};
+
+
+struct ImageColorDescription final {
+    ImageTransferFunction transferFunction;
+    ImageColorPrimaries primaries;
+    bool hdr;
+
+    static ImageColorDescription fromCICP(int transfer, int primaries);
+    static ImageColorDescription fromProfile(LCMSColorProfile* fn_nullable profile, bool assumeSRGB);
+};
+
+
+struct HDRExportOptions final {
+    /// Luminance in nits represented by linear 1.0.
+    float referenceWhiteNits;
+
+    /// Fallback only when the image has no known primaries.
+    ImageColorPrimaries primaries;
+
+    /// Use 203 nits for linear white and BT.709 only where source primaries are unknown.
+    static const HDRExportOptions defaultAssumptions;
 };
 
 
@@ -77,7 +110,7 @@ long getPixelComponentTypeSize(PixelComponentType type);
 /// Pixel format.
 ///
 /// Contains information of every channel.
-struct ImagePixelFormat {
+struct ImagePixelFormat final {
     /// Component type.
     PixelComponentType componentType;
     
@@ -144,14 +177,13 @@ private:
     
     /// Colour profile.
     ///
-    /// If `null`, then it's assumed that image pixel colours are not bound to a specific colour profile. Useful for non-colour images like normal maps.
+    /// An image without an ICC profile may still describe its encoding through colorDescription.
     LCMSColorProfile* fn_nullable _colorProfile;
     
-    /// Assumption that image's colour profile is sRGB if `_colorProfile` is not set.
-    bool _sRGB;
-    
-    /// Assumption that colour values may exceed standard dynamic range.
-    bool _hdr;
+    ImageColorDescription _colorDescription;
+
+    bool _resolveExportColor(const HDRExportOptions* fn_nullable options, ImageColorDescription& output, ImageToolsError* fn_nullable error);
+    uint16_t _exportSample(size_t index, uint16_t maximum, const HDRExportOptions* fn_nullable options);
     
     // bool _borrowedContents;
     union {
@@ -183,13 +215,13 @@ private:
     
     static ImageContainer* fn_nullable _tryLoadTGA(const _LoadInfo& info fn_noescape, LCMSColorProfile* fn_nullable assumedColorProfile, bool assumeSRGB) SWIFT_RETURNS_RETAINED;
     static ImageContainer* fn_nullable _tryLoadJPEG(const _LoadInfo& info fn_noescape, LCMSColorProfile* fn_nullable assumedColorProfile, bool assumeSRGB) SWIFT_RETURNS_RETAINED;
-    static ImageContainer* fn_nullable _tryLoadPNG(const _LoadInfo& info fn_noescape) SWIFT_RETURNS_RETAINED;
+    static ImageContainer* fn_nullable _tryLoadPNG(const _LoadInfo& info fn_noescape, LCMSColorProfile* fn_nullable assumedColorProfile, bool assumeSRGB) SWIFT_RETURNS_RETAINED;
     static ImageContainer* fn_nullable _tryLoadOpenEXR(const _LoadInfo& info fn_noescape) SWIFT_RETURNS_RETAINED;
     static ImageContainer* fn_nullable _tryLoadAVIF(const _LoadInfo& info fn_noescape, LCMSColorProfile* fn_nullable assumedColorProfile, bool assumeSRGB) SWIFT_RETURNS_RETAINED;
     static ImageContainer* fn_nullable _load(const _LoadInfo& info fn_noescape, LCMSColorProfile* fn_nullable assumedColorProfile, bool assumeSRGB, ImageToolsError* fn_nullable error fn_noescape) SWIFT_RETURNS_RETAINED;
     
     
-    ImageContainer(ImagePixelFormat pixelFormat, LCMSColorProfile* fn_nullable colorProfile, bool sRGB, bool hdr, std::byte* fn_nonnull contents, long width, long height, long depth);
+    ImageContainer(ImagePixelFormat pixelFormat, LCMSColorProfile* fn_nullable colorProfile, ImageColorDescription colorDescription, std::byte* fn_nonnull contents, long width, long height, long depth);
     ~ImageContainer();
     
     
@@ -219,7 +251,7 @@ private:
     
 public:
     static ImageContainer* fn_nonnull create(const void* fn_nonnull contents, long width, long height, ImagePixelFormat pixelFormat) SWIFT_RETURNS_RETAINED;
-    static ImageContainer* fn_nonnull create(ImagePixelFormat pixelFormat, LCMSColorProfile* fn_nullable colorProfile, bool sRGB, bool hdr, long width, long height, long depth) SWIFT_RETURNS_RETAINED;
+    static ImageContainer* fn_nonnull create(ImagePixelFormat pixelFormat, LCMSColorProfile* fn_nullable colorProfile, ImageColorDescription colorDescription, long width, long height, long depth) SWIFT_RETURNS_RETAINED;
     // TODO: Implement conversion from ASTCRawImage or ASTCImage
     //static ImageContainer* fn_nonnull create(ASTCRawImage* fn_nonnull decompressedImage, ImageContainer* fn_nonnull originalImage);
     static ImageContainer* fn_nonnull createRGBA8Unorm(long width, long height) SWIFT_RETURNS_RETAINED;
@@ -230,52 +262,55 @@ public:
 
     /// Encodes PNG data. Free the returned buffer with free. On failure, the pointer and size are null and zero.
     /// - Parameter compressionLevel: Clamped to [0, 1] without throwing, from no compression to maximum compression. Defaults to 0.5, also used for NaN. PNG is lossless at every level.
-    /// - Returns: False on failure, including unsupported HDR input. Pass an error pointer for details.
+    /// - Parameter hdrOptions: Defaults to 203 nits for linear white and BT.709 for missing primaries. Pass nullptr to fail when mapping or assumptions are required.
     bool exportPNG(
         void* fn_nullable * fn_nonnull outContents,
         long* fn_nonnull outSize,
         float compressionLevel = 0.5f,
+        const HDRExportOptions* fn_nullable hdrOptions = &HDRExportOptions::defaultAssumptions,
         ImageToolsError* fn_nullable error fn_noescape = nullptr
-    ) SWIFT_NAME(__exportPNGUnsafe(_:_:compressionLevel:error:)) SWIFT_UNSAFE;
+    ) SWIFT_NAME(__exportPNGUnsafe(_:_:compressionLevel:hdrOptions:error:)) SWIFT_UNSAFE;
 
 
     /// Writes a PNG file to the supplied filesystem path.
     /// - Parameter compressionLevel: Clamped to [0, 1] without throwing, from no compression to maximum compression. Defaults to 0.5, also used for NaN. PNG is lossless at every level.
-    /// - Returns: False on failure, including unsupported HDR input. Pass an error pointer for details.
+    /// - Parameter hdrOptions: Defaults to 203 nits for linear white and BT.709 for missing primaries. Pass nullptr to fail when mapping or assumptions are required.
     bool exportPNG(
         const char* fn_nonnull path,
         float compressionLevel = 0.5f,
+        const HDRExportOptions* fn_nullable hdrOptions = &HDRExportOptions::defaultAssumptions,
         ImageToolsError* fn_nullable error fn_noescape = nullptr
-    ) SWIFT_NAME(__exportPNGUnsafe(path:compressionLevel:error:)) SWIFT_UNSAFE;
+    ) SWIFT_NAME(__exportPNGUnsafe(path:compressionLevel:hdrOptions:error:)) SWIFT_UNSAFE;
 
 
     /// Encodes AVIF data. On success, release outContents with free. On failure, returns false and sets the pointer and size to null and zero.
     /// - Parameter quality: Clamped to [0, 1] without throwing, from lowest to highest quality. Defaults to 0.9, also used for NaN.
-    /// - Parameter transfer: Use automatic for SDR or specify PQ or HLG for already encoded HDR samples.
+    /// - Parameter hdrOptions: Defaults to 203 nits for linear white and BT.709 for missing primaries. Pass nullptr to fail when mapping or assumptions are required.
     bool exportAVIF(
         void* fn_nullable * fn_nonnull outContents,
         long* fn_nonnull outSize,
         float quality = 0.9f,
-        AVIFTransfer transfer = AVIFTransfer::automatic,
+        const HDRExportOptions* fn_nullable hdrOptions = &HDRExportOptions::defaultAssumptions,
         ImageToolsError* fn_nullable error fn_noescape = nullptr
-    ) SWIFT_NAME(__exportAVIFUnsafe(_:_:quality:transfer:error:)) SWIFT_UNSAFE;
+    ) SWIFT_NAME(__exportAVIFUnsafe(_:_:quality:hdrOptions:error:)) SWIFT_UNSAFE;
 
 
     /// Writes an AVIF file and returns false on failure.
     /// - Parameter quality: Clamped to [0, 1] without throwing, from lowest to highest quality. Defaults to 0.9, also used for NaN.
-    /// - Parameter transfer: Use automatic for SDR or specify PQ or HLG for already encoded HDR samples.
+    /// - Parameter hdrOptions: Defaults to 203 nits for linear white and BT.709 for missing primaries. Pass nullptr to fail when mapping or assumptions are required.
     bool exportAVIF(
         const char* fn_nonnull path,
         float quality = 0.9f,
-        AVIFTransfer transfer = AVIFTransfer::automatic,
+        const HDRExportOptions* fn_nullable hdrOptions = &HDRExportOptions::defaultAssumptions,
         ImageToolsError* fn_nullable error fn_noescape = nullptr
-    ) SWIFT_NAME(__exportAVIFUnsafe(path:quality:transfer:error:)) SWIFT_UNSAFE;
+    ) SWIFT_NAME(__exportAVIFUnsafe(path:quality:hdrOptions:error:)) SWIFT_UNSAFE;
     
     ImagePixelFormat getPixelFormat() SWIFT_COMPUTED_PROPERTY { return _pixelFormat; }
     LCMSColorProfile* fn_nullable getColorProfile() SWIFT_COMPUTED_PROPERTY SWIFT_RETURNS_UNRETAINED { return _colorProfile; }
-    bool getSRGB() SWIFT_COMPUTED_PROPERTY { return _sRGB; }
-    bool getHDR() SWIFT_COMPUTED_PROPERTY { return _hdr; }
-    bool getLinear() SWIFT_COMPUTED_PROPERTY { return _colorProfile == nullptr && _sRGB == false; }
+    ImageColorDescription getColorDescription() const SWIFT_COMPUTED_PROPERTY { return _colorDescription; }
+    bool getSRGB() const SWIFT_COMPUTED_PROPERTY { return _colorDescription.transferFunction == ImageTransferFunction::sRGB && _colorDescription.primaries == ImageColorPrimaries::bt709; }
+    bool getHDR() const SWIFT_COMPUTED_PROPERTY { return _colorDescription.hdr; }
+    bool getLinear() const SWIFT_COMPUTED_PROPERTY { return _colorDescription.transferFunction == ImageTransferFunction::linear; }
     
     const void* fn_nonnull getContents() SWIFT_COMPUTED_PROPERTY { return _contents; }
     long getContentsSize() SWIFT_COMPUTED_PROPERTY { return _width * _height * _depth * _pixelFormat.getSize(); }

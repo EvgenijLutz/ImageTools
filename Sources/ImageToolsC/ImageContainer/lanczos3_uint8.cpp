@@ -350,7 +350,7 @@ void ImageContainer::_resampleLanczos3_uint8(long width, long height, long depth
     auto intWidth = static_cast<int>(_width);
     auto intHeight = static_cast<int>(_height);
     
-    auto rgb8ToF16 = _sRGB ? uint8_srgb_to_float16_linear : uint8_to_float16;
+    auto rgb8ToF16 = getSRGB() ? uint8_srgb_to_float16_linear : uint8_to_float16;
     auto a8ToF16 = uint8_to_float16;
     
     // Horizontal pass: fastest 0.3s before caching, now 0.17s
@@ -523,7 +523,7 @@ void ImageContainer::_resampleLanczos3_uint8(long width, long height, long depth
     if (_pixelFormat.numComponents == 4) {
         for (auto z = 0; z < depth; z++) {
             LANCZOS_LOOP_START(0, width, y) {
-                f16x4ToU8 converter = _sRGB ? float16x4_to_srgb8 : linear_f16x4ToU8;
+                f16x4ToU8 converter = getSRGB() ? float16x4_to_srgb8 : linear_f16x4ToU8;
                 simd_half4* row = reinterpret_cast<simd_half4*>(sourceContents) + y * _height;
                 simd_uchar4* outPlane = reinterpret_cast<simd_uchar4*>(destinationContents) + y;
                 
@@ -541,7 +541,7 @@ void ImageContainer::_resampleLanczos3_uint8(long width, long height, long depth
     else if (_pixelFormat.numComponents == 3) {
         for (auto z = 0; z < depth; z++) {
             LANCZOS_LOOP_START(0, width, y) {
-                f16x4ToU8 converter = _sRGB ? float16x4_to_srgb8 : linear_f16x4ToU8;
+                f16x4ToU8 converter = getSRGB() ? float16x4_to_srgb8 : linear_f16x4ToU8;
                 _Float16* row = reinterpret_cast<_Float16*>(sourceContents) + y * _height * 3;
                 uint8_t* outPlane = reinterpret_cast<uint8_t*>(destinationContents) + y * 3;
                 
@@ -559,7 +559,7 @@ void ImageContainer::_resampleLanczos3_uint8(long width, long height, long depth
     else if (_pixelFormat.numComponents == 2) {
         for (auto z = 0; z < depth; z++) {
             LANCZOS_LOOP_START(0, width, y) {
-                f16x2ToU8 converter = _sRGB ? float16x2_to_srgb8 : linear_f16x2ToU8;
+                f16x2ToU8 converter = getSRGB() ? float16x2_to_srgb8 : linear_f16x2ToU8;
                 simd_half2* row = reinterpret_cast<simd_half2*>(sourceContents) + y * _height;
                 simd_uchar2* outPlane = reinterpret_cast<simd_uchar2*>(destinationContents) + y;
                 
@@ -577,7 +577,7 @@ void ImageContainer::_resampleLanczos3_uint8(long width, long height, long depth
     else if (_pixelFormat.numComponents == 1) {
         for (auto z = 0; z < depth; z++) {
             LANCZOS_LOOP_START(0, width, y) {
-                f16ToU8 converter = _sRGB ? float_to_srgb8_var2 : linear_f16ToU8;
+                f16ToU8 converter = getSRGB() ? float_to_srgb8_var2 : linear_f16ToU8;
                 _Float16* row = reinterpret_cast<_Float16*>(sourceContents) + y * _height;
                 uint8_t* outPlane = reinterpret_cast<uint8_t*>(destinationContents) + y;
                 

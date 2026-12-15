@@ -63,10 +63,12 @@ public:
     long getDepth() SWIFT_COMPUTED_PROPERTY;
     
     bool getSRGB() const SWIFT_COMPUTED_PROPERTY;
-    void setSRGB(bool value) SWIFT_COMPUTED_PROPERTY;
-    
     bool getHDR() const SWIFT_COMPUTED_PROPERTY;
-    void setHDR(bool value) SWIFT_COMPUTED_PROPERTY;
+    ImageColorDescription getColorDescription() const SWIFT_COMPUTED_PROPERTY;
+
+    /// Reinterpret samples without converting them. Clears the previous ICC profile on change.
+    bool assignColorDescription(ImageColorDescription description);
+
     
     bool getLinear() SWIFT_COMPUTED_PROPERTY;
     

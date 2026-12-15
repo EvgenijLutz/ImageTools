@@ -37,50 +37,68 @@ public extension ImageContainer {
             let componentType = pixelFormat.componentType
             
             let cgColorProfile: CGColorSpace = try {
+                // Match the stored signal directly. An extended linear color space would reinterpret PQ or HLG code values.
+                if hdr {
+                    let name: CFString
+                    switch (colorDescription.transferFunction, colorDescription.primaries) {
+                    case (.linear, _) where numComponents <= 2:
+                        name = CGColorSpace.extendedLinearGray
+                    case (_, _) where numComponents <= 2:
+                        throw ImageToolsError.other("Core Graphics requires RGB for PQ and HLG images")
+                    case (.linear, .bt709):
+                        name = CGColorSpace.extendedLinearSRGB
+                    case (.linear, .displayP3):
+                        name = CGColorSpace.extendedLinearDisplayP3
+                    case (.linear, .bt2020):
+                        name = CGColorSpace.extendedLinearITUR_2020
+                    case (.pq, .bt2020):
+                        name = CGColorSpace.itur_2100_PQ
+                    case (.hlg, .bt2020):
+                        name = CGColorSpace.itur_2100_HLG
+                    case (.pq, .displayP3):
+                        name = CGColorSpace.displayP3_PQ
+                    case (.hlg, .displayP3):
+                        name = CGColorSpace.displayP3_HLG
+                    case (.pq, .bt709):
+                        name = CGColorSpace.itur_709_PQ
+                    case (.hlg, .bt709):
+                        name = CGColorSpace.itur_709_HLG
+                    default:
+                        throw ImageToolsError.other("Unsupported or unspecified HDR color space")
+                    }
+                    guard let space = CGColorSpace(name: name) else {
+                        throw ImageToolsError.other("HDR color space unavailable")
+                    }
+                    return space
+                }
+
                 // Check if there is iCC profile
                 if let colorProfile = colorProfile?.cgColorSpace {
-                    if hdr {
-                        if let extendedColorProfile = CGColorSpaceCreateExtended(colorProfile) {
-                            return extendedColorProfile
-                        }
-                    }
-                    
                     return colorProfile
                 }
                 
-                let colorSpaceName: CFString = {
-                    // CGColorSpace for a single-channel image
-                    if numComponents == 1 || numComponents == 2 {
-                        if hdr {
-                            if srgb {
-                                return CGColorSpace.extendedGray
-                            }
-                            
-                            return CGColorSpace.extendedLinearGray
-                        }
-                        
-                        if srgb {
-                            return CGColorSpace.genericGrayGamma2_2
-                        }
-                        
-                        return CGColorSpace.linearGray
+                let colorSpaceName: CFString
+                if numComponents <= 2 {
+                    colorSpaceName = srgb ? CGColorSpace.genericGrayGamma2_2 : CGColorSpace.linearGray
+                }
+                else {
+                    switch (colorDescription.transferFunction, colorDescription.primaries) {
+                    case (.sRGB, .displayP3):
+                        colorSpaceName = CGColorSpace.displayP3
+                    case (.linear, .displayP3):
+                        colorSpaceName = CGColorSpace.linearDisplayP3
+                    case (.linear, .bt2020):
+                        colorSpaceName = CGColorSpace.linearITUR_2020
+                    case (.bt709, .bt709):
+                        colorSpaceName = CGColorSpace.itur_709
+                    case (.sRGB, .bt709), (.sRGB, .unspecified):
+                        colorSpaceName = CGColorSpace.sRGB
+                    case (.linear, _):
+                        colorSpaceName = CGColorSpace.genericRGBLinear
+                    default:
+                        throw ImageToolsError.other("Unsupported or unspecified color space")
                     }
-                    
-                    // CGColorSpace for a multi-channel image
-                    if hdr {
-                        if srgb {
-                            return CGColorSpace.extendedSRGB
-                        }
-                        
-                        return CGColorSpace.extendedLinearSRGB
-                    }
-                    
-                    if srgb {
-                        return CGColorSpace.sRGB
-                    }
-                    
-                    return CGColorSpace.genericRGBLinear
-                }()
+                }
                 
                 guard let colorProfile = CGColorSpace(name: colorSpaceName) else {
                     throw ImageToolsError.other("No color space :(")

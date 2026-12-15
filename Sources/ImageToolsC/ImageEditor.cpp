@@ -124,24 +124,42 @@ long ImageEditor::getDepth() {
 
 
 bool ImageEditor::getSRGB() const {
-    return _image->_sRGB;
+    return _image->getSRGB();
 }
 
-void ImageEditor::setSRGB(bool value) {
-    _image->_sRGB = value;
-}
 
 bool ImageEditor::getHDR() const {
-    return _image->_hdr;
-}
-
-void ImageEditor::setHDR(bool value) {
-    _image->_hdr = value;
+    return _image->getHDR();
 }
 
 
 bool ImageEditor::getLinear() SWIFT_COMPUTED_PROPERTY {
-    return _image->_colorProfile == nullptr && _image->_sRGB == false;
+    return _image->getLinear();
+}
+
+
+ImageColorDescription ImageEditor::getColorDescription() const {
+    return _image->getColorDescription();
+}
+
+
+bool ImageEditor::assignColorDescription(ImageColorDescription description) {
+    auto color = ImageColorDescription::fromCICP(static_cast<int>(description.transferFunction), static_cast<int>(description.primaries));
+    if (color.transferFunction != description.transferFunction || color.primaries != description.primaries) {
+        return false;
+    }
+    if (color.transferFunction == ImageTransferFunction::linear || color.transferFunction == ImageTransferFunction::unspecified) {
+        color.hdr = description.hdr;
+    }
+    else if (description.hdr && color.hdr == false) {
+        return false;
+    }
+    auto previous = getColorDescription();
+    if (previous.transferFunction != color.transferFunction || previous.primaries != color.primaries || previous.hdr != color.hdr) {
+        _image->_assignColorProfile(nullptr);
+        _image->_colorDescription = color;
+    }
+    return true;
 }
 
 

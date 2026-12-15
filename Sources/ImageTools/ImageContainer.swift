@@ -10,6 +10,15 @@ import ImageToolsC
 import ASTCEncoder
 
 
+// Keep the options alive for the synchronous C++ call. A null pointer requests strict export.
+fileprivate func _withHDROptions(_ options: HDRExportOptions?, _ body: (UnsafePointer<HDRExportOptions>?) -> Bool) -> Bool {
+    guard let options else {
+        return body(nil)
+    }
+    return withUnsafePointer(to: options) { body($0) }
+}
+
+
 public typealias ImageContainerCallback = (_ progress: Float) -> Void
 
 fileprivate struct CallbackContext {
@@ -43,12 +52,16 @@ func withImageContainerCallback<T>(_ callback: ImageContainerCallback, action: (
 public extension ImageContainer {
     /// Encodes the image as PNG data.
     /// - Parameter compressionLevel: Clamped to [0, 1] without throwing, from no compression to maximum compression. Defaults to 0.5, also used for NaN. PNG is lossless at every level.
-    /// - Throws: An `ImageToolsError` if export fails, including for unsupported HDR images.
-    func exportPNG(compressionLevel: Float = 0.5) throws -> Data {
+    /// - Parameter hdrOptions: Defaults to 203 nits for linear white and BT.709 for missing primaries. Pass nil to require export without assumptions or linear HDR mapping.
+    /// - Throws: An `ImageToolsError` if export fails.
+    func exportPNG(compressionLevel: Float = 0.5, hdrOptions: HDRExportOptions? = .defaultAssumptions) throws -> Data {
         var contents: UnsafeMutableRawPointer?
         var size = 0
         var error = ImageToolsError()
-        guard __exportPNGUnsafe(&contents, &size, compressionLevel: compressionLevel, error: &error), let contents else {
+        let success = _withHDROptions(hdrOptions) { pointer in
+            __exportPNGUnsafe(&contents, &size, compressionLevel: compressionLevel, hdrOptions: pointer, error: &error)
+        }
+        guard success, let contents else {
             throw error
         }
 
@@ -59,25 +72,29 @@ public extension ImageContainer {
 
     /// Writes the image as PNG to a local file URL.
     /// - Parameter compressionLevel: Clamped to [0, 1] without throwing, from no compression to maximum compression. Defaults to 0.5, also used for NaN. PNG is lossless at every level.
-    /// - Throws: An `ImageToolsError` if export fails, including for unsupported HDR images.
-    func exportPNG(to url: URL, compressionLevel: Float = 0.5) throws {
+    /// - Parameter hdrOptions: Defaults to 203 nits for linear white and BT.709 for missing primaries. Pass nil to require export without assumptions or linear HDR mapping.
+    /// - Throws: An `ImageToolsError` if export fails.
+    func exportPNG(to url: URL, compressionLevel: Float = 0.5, hdrOptions: HDRExportOptions? = .defaultAssumptions) throws {
         guard url.isFileURL else {
             throw ImageToolsError.other("PNG export requires a file URL")
         }
-        try exportPNG(to: url.path(percentEncoded: false), compressionLevel: compressionLevel)
+        try exportPNG(to: url.path(percentEncoded: false), compressionLevel: compressionLevel, hdrOptions: hdrOptions)
     }
 
 
     /// Writes the image as PNG to a filesystem path.
     /// - Parameter compressionLevel: Clamped to [0, 1] without throwing, from no compression to maximum compression. Defaults to 0.5, also used for NaN. PNG is lossless at every level.
-    /// - Throws: An `ImageToolsError` if export fails, including for unsupported HDR images.
-    func exportPNG(to path: String, compressionLevel: Float = 0.5) throws {
+    /// - Parameter hdrOptions: Defaults to 203 nits for linear white and BT.709 for missing primaries. Pass nil to require export without assumptions or linear HDR mapping.
+    /// - Throws: An `ImageToolsError` if export fails.
+    func exportPNG(to path: String, compressionLevel: Float = 0.5, hdrOptions: HDRExportOptions? = .defaultAssumptions) throws {
         guard path.isEmpty == false, path.utf8.contains(0) == false else {
             throw ImageToolsError.other("Invalid PNG file path")
         }
         var error = ImageToolsError()
         let success = path.withCString { cString in
-            __exportPNGUnsafe(path: cString, compressionLevel: compressionLevel, error: &error)
+            _withHDROptions(hdrOptions) { pointer in
+                __exportPNGUnsafe(path: cString, compressionLevel: compressionLevel, hdrOptions: pointer, error: &error)
+            }
         }
         if success == false {
             throw error
@@ -87,13 +104,16 @@ public extension ImageContainer {
 
     /// Encodes the image as AVIF data.
     /// - Parameter quality: Clamped to [0, 1] without throwing, from lowest to highest quality. Defaults to 0.9, also used for NaN.
-    /// - Parameter transfer: Use automatic for SDR or specify PQ or HLG for already encoded HDR samples.
+    /// - Parameter hdrOptions: Defaults to 203 nits for linear white and BT.709 for missing primaries. Pass nil to require export without assumptions or linear HDR mapping.
     /// - Throws: An `ImageToolsError` if export fails.
-    func exportAVIF(quality: Float = 0.9, transfer: AVIFTransfer = .automatic) throws -> Data {
+    func exportAVIF(quality: Float = 0.9, hdrOptions: HDRExportOptions? = .defaultAssumptions) throws -> Data {
         var contents: UnsafeMutableRawPointer?
         var size = 0
         var error = ImageToolsError()
-        guard __exportAVIFUnsafe(&contents, &size, quality: quality, transfer: transfer, error: &error), let contents else {
+        let success = _withHDROptions(hdrOptions) { pointer in
+            __exportAVIFUnsafe(&contents, &size, quality: quality, hdrOptions: pointer, error: &error)
+        }
+        guard success, let contents else {
             throw error
         }
 
@@ -104,27 +124,29 @@ public extension ImageContainer {
 
     /// Writes the image as AVIF to a local file URL.
     /// - Parameter quality: Clamped to [0, 1] without throwing, from lowest to highest quality. Defaults to 0.9, also used for NaN.
-    /// - Parameter transfer: Use automatic for SDR or specify PQ or HLG for already encoded HDR samples.
+    /// - Parameter hdrOptions: Defaults to 203 nits for linear white and BT.709 for missing primaries. Pass nil to require export without assumptions or linear HDR mapping.
     /// - Throws: An `ImageToolsError` if export fails.
-    func exportAVIF(to url: URL, quality: Float = 0.9, transfer: AVIFTransfer = .automatic) throws {
+    func exportAVIF(to url: URL, quality: Float = 0.9, hdrOptions: HDRExportOptions? = .defaultAssumptions) throws {
         guard url.isFileURL else {
             throw ImageToolsError.other("AVIF export requires a file URL")
         }
-        try exportAVIF(to: url.path(percentEncoded: false), quality: quality, transfer: transfer)
+        try exportAVIF(to: url.path(percentEncoded: false), quality: quality, hdrOptions: hdrOptions)
     }
 
 
     /// Writes the image as AVIF to a filesystem path.
     /// - Parameter quality: Clamped to [0, 1] without throwing, from lowest to highest quality. Defaults to 0.9, also used for NaN.
-    /// - Parameter transfer: Use automatic for SDR or specify PQ or HLG for already encoded HDR samples.
+    /// - Parameter hdrOptions: Defaults to 203 nits for linear white and BT.709 for missing primaries. Pass nil to require export without assumptions or linear HDR mapping.
     /// - Throws: An `ImageToolsError` if export fails.
-    func exportAVIF(to path: String, quality: Float = 0.9, transfer: AVIFTransfer = .automatic) throws {
+    func exportAVIF(to path: String, quality: Float = 0.9, hdrOptions: HDRExportOptions? = .defaultAssumptions) throws {
         guard path.isEmpty == false, path.utf8.contains(0) == false else {
             throw ImageToolsError.other("Invalid AVIF file path")
         }
         var error = ImageToolsError()
         let success = path.withCString { cString in
-            __exportAVIFUnsafe(path: cString, quality: quality, transfer: transfer, error: &error)
+            _withHDROptions(hdrOptions) { pointer in
+                __exportAVIFUnsafe(path: cString, quality: quality, hdrOptions: pointer, error: &error)
+            }
         }
         if success == false {
             throw error
