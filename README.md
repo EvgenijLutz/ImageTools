@@ -9,7 +9,7 @@ ImageTools uses the following libraries:
 - [JPEGTurbo](https://github.com/EvgenijLutz/JPEGTurbo) (precompiled [libjpeg-turbo](https://github.com/libjpeg-turbo/libjpeg-turbo)) v3.2.1 to load _JPEG_ images.
 - [LibPNG](https://github.com/EvgenijLutz/LibPNG) (precompiled [libpng](https://github.com/pnggroup/libpng)) to load and save _.png_ images.
 - [tinyexr](https://github.com/syoyo/tinyexr) v3.2.0 (vendored) to load _.exr_ images.
-- [LibAVIFDecoder](https://github.com/EvgenijLutz/LibAVIFDecoder) (precompiled [libavif](https://github.com/aomediacodec/libavif)) to load _.avif_ images.
+- [LibAVIF](https://github.com/EvgenijLutz/LibAVIF) (precompiled [libavif](https://github.com/aomediacodec/libavif)) to load and save _.avif_ images.
 - [stb](https://github.com/nothings/stb) 's stb_image.h v2.34 (vendored) to load other commonly used image files like _.jpg_, _.png_, _.tga_, _.bmp_, _.psd_, _.gif_, _.hdr_ and _.pic_.
 - [LittleCMS](https://github.com/EvgenijLutz/LittleCMS) (precompiled [Little-CMS](https://github.com/mm2/Little-CMS)) to convert between color profiles.
 - [ASTCEncoder](https://github.com/EvgenijLutz/ASTCEncoder) (precompiled [astc-encoder](https://github.com/ARM-software/astc-encoder)) to convert loaded images into ASTC-compressed textures.
@@ -76,11 +76,12 @@ In C++, you can still access the transferred image on the same thread as the edi
 
 The Swift wrapper declares the image parameter of `editConsuming` as `consuming` to express the ownership transfer.
 
-## TODOs
+## Future
+
 Include the following libraries:
+
 - [libwebp](https://github.com/webmproject/libwebp)
 - [OpenEXR](https://github.com/AcademySoftwareFoundation/openexr) or is it overkill and tinyexr is enough?
-- [ImageMagick](https://github.com/ImageMagick/ImageMagick) or is it overkill and ImageTools already provides the needed interface?
 
 ## Seealso
-[gitattributes overrides](https://github.com/github-linguist/linguist/blob/main/docs/overrides.md)
+- [HDR, PQ vs HLG](https://lightillusion.com/what_is_hdr.html)
