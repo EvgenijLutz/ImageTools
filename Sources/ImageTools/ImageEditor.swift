@@ -90,9 +90,6 @@ import ImageToolsC
                   renormalize: Bool,
                   _ progressCallback: ImageContainerCallback = { _ in }
     ) throws {
-        if hdr {
-            throw ImageToolsError.other("HDR resampling is unsupported")
-        }
         return withImageContainerCallback(progressCallback) { userInfo in
             __resampleUnsafe(algorithm, quality: quality, width: width, height: height, depth: depth, renormalize: renormalize, userInfo: userInfo, progressCallback: imageContainerCCallback)
         }
@@ -103,9 +100,6 @@ import ImageToolsC
                     renormalize: Bool,
                     _ progressCallback: ImageContainerCallback = { _ in }
     ) throws {
-        if hdr {
-            throw ImageToolsError.other("HDR resampling is unsupported")
-        }
         return withImageContainerCallback(progressCallback) { userInfo in
             __downsampleUnsafe(algorithm, quality: quality, renormalize: renormalize, userInfo: userInfo, progressCallback: imageContainerCCallback)
         }

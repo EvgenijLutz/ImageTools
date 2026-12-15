@@ -11,6 +11,7 @@
 #include <JPEGTurboC/JPEGTurboC.hpp>
 #include <LCMS2C/LCMS2C.hpp>
 #include <assert.h>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <cmath>
@@ -23,7 +24,6 @@
 #include "PixelInfo.hpp"
 
 #include "stb/stb_image.h"
-#include "tinyexr/tinyexr.h"
 
 #define SRGB_LINEAR_CONVERSION_PARALLEL 0
 
@@ -756,89 +756,6 @@ ImageContainer* fn_nullable ImageContainer::_tryLoadJPEG(const _LoadInfo& info f
 }
 
 
-ImageContainer* fn_nullable ImageContainer::_tryLoadOpenEXR(const _LoadInfo& info fn_noescape) SWIFT_RETURNS_RETAINED {
-    auto path = info.path;
-    auto buffer = reinterpret_cast<const unsigned char*>(info.buffer);
-    auto bufferSize = info.bufferSize;
-    
-    // Check if it's an EXR file
-    auto isEXRResult = info.usePath ? IsEXR(path) : IsEXRFromMemory(buffer, bufferSize);
-    if (isEXRResult != TINYEXR_SUCCESS) {
-        return nullptr;
-    }
-    
-    // Get EXR version
-    EXRVersion version;
-    auto result = info.usePath ? ParseEXRVersionFromFile(&version, path) : ParseEXRVersionFromMemory(&version, buffer, bufferSize);
-    if (result != TINYEXR_SUCCESS) {
-        printf("Could not parse EXR version\n");
-        return nullptr;
-    }
-    
-    // Get EXR header
-    EXRHeader header{};
-    const char* err = nullptr;
-    result = info.usePath ? ParseEXRHeaderFromFile(&header, &version, path, &err) : ParseEXRHeaderFromMemory(&header, &version, buffer, bufferSize, &err);
-    if (result != TINYEXR_SUCCESS) {
-        if (err) {
-            fprintf(stderr, "ERR : %s\n", err);
-            FreeEXRErrorMessage(err);
-        }
-        return nullptr;
-    }
-    
-    // Read the file
-    // width * height * RGBA
-    float* exrContents = nullptr;
-    int width = 0;
-    int height = 0;
-    int depth = 1;
-    result = info.usePath ? LoadEXR(&exrContents, &width, &height, path, &err) : LoadEXRFromMemory(&exrContents, &width, &height, buffer, bufferSize, &err);
-    if (result != TINYEXR_SUCCESS) {
-        if (err) {
-            fprintf(stderr, "ERR : %s\n", err);
-            FreeEXRErrorMessage(err);
-        }
-        FreeEXRHeader(&header);
-        return nullptr;
-    }
-
-    // OpenEXR stores eight little-endian xy coordinates (red, green, blue and white). Only identify known D65 gamuts.
-    auto primaries = ImageColorPrimaries::unspecified;
-    for (int i = 0; i < header.num_custom_attributes; i++) {
-        const auto& attribute = header.custom_attributes[i];
-        if (std::strcmp(attribute.name, "chromaticities") != 0 || attribute.size != 8 * sizeof(float) || attribute.value == nullptr) {
-            continue;
-        }
-        float xy[8];
-        std::memcpy(xy, attribute.value, sizeof(xy));
-        auto matches = [&](float rx, float ry, float gx, float gy, float bx, float by) {
-            float reference[] = { rx, ry, gx, gy, bx, by, 0.3127f, 0.3290f };
-            for (int j = 0; j < 8; j++) {
-                if (std::isfinite(xy[j]) == false || std::abs(xy[j] - reference[j]) > 0.001f) {
-                    return false;
-                }
-            }
-            return true;
-        };
-        if (matches(0.64f, 0.33f, 0.30f, 0.60f, 0.15f, 0.06f)) {
-            primaries = ImageColorPrimaries::bt709;
-        }
-        else if (matches(0.68f, 0.32f, 0.265f, 0.69f, 0.15f, 0.06f)) {
-            primaries = ImageColorPrimaries::displayP3;
-        }
-        else if (matches(0.708f, 0.292f, 0.170f, 0.797f, 0.131f, 0.046f)) {
-            primaries = ImageColorPrimaries::bt2020;
-        }
-    }
-    FreeEXRHeader(&header);
-
-    // LoadEXR always returns packed RGBA floats, irrespective of the number of source channels.
-    auto format = ImagePixelFormat(PixelComponentType::float32, 4);
-    return new ImageContainer(format, nullptr, { ImageTransferFunction::linear, primaries, true }, reinterpret_cast<std::byte*>(exrContents), width, height, depth);
-}
-
-
 ImageContainer* fn_nullable ImageContainer::_load(const _LoadInfo& info fn_noescape, LCMSColorProfile* fn_nullable assumedColorProfile, bool assumeSRGB, ImageToolsError* fn_nullable error fn_noescape) SWIFT_RETURNS_RETAINED {
     // Get image name
     auto imageName = info.usePath ? _getName(info.path) : "-mem-";
@@ -927,6 +844,7 @@ ImageContainer* fn_nullable ImageContainer::_load(const _LoadInfo& info fn_noesc
     // Radiance samples are already linear floats. Preserve their dynamic range without narrowing to half precision.
     if (isHdr) {
         auto format = ImagePixelFormat(PixelComponentType::float32, numComponents);
+        printf("Image \"%s\" is loaded using stb_image - %ld bytes per component\n", imageName, format.getComponentSize());
         return new ImageContainer(format, nullptr, { ImageTransferFunction::linear, ImageColorPrimaries::unspecified, true }, reinterpret_cast<std::byte*>(components), width, height, 1);
     }
 
@@ -1008,7 +926,10 @@ bool ImageContainer::_convertColorProfile(LCMSColorProfile* fn_nullable colorPro
         return true;
     }
     
-    if (getHDR() || ::_convertColorProfile(colorProfile, _colorProfile, _width, _height, _contents, _pixelFormat, false) == false) {
+    if (getHDR()) {
+        std::fprintf(stderr, "Warning: HDR color profile conversion may produce incorrect results.\n");
+    }
+    if (::_convertColorProfile(colorProfile, _colorProfile, _width, _height, _contents, _pixelFormat, getHDR()) == false) {
         return false;
     }
     
@@ -1585,7 +1506,7 @@ for (auto z = 0; z < _depth; z++) { \
 
 void ImageContainer::_resample(ResamplingAlgorithm algorithm, float quality, long width, long height, long depth, bool renormalize, void* fn_nullable userInfo fn_noescape, ImageToolsProgressCallback fn_nullable progressCallback fn_noescape) {
     if (getHDR()) {
-        return;
+        std::fprintf(stderr, "Warning: HDR resampling may produce incorrect results.\n");
     }
 
     switch (algorithm) {
@@ -1601,7 +1522,7 @@ void ImageContainer::_resample(ResamplingAlgorithm algorithm, float quality, lon
 
 void ImageContainer::_sRGBToLinear(bool preserveAlpha) {
     if (getHDR()) {
-        return;
+        std::fprintf(stderr, "Warning: HDR sRGB-to-linear conversion may produce incorrect results.\n");
     }
 
     LCMSColorProfileRelease(_colorProfile);
@@ -1775,7 +1696,7 @@ void ImageContainer::_sRGBToLinear(bool preserveAlpha) {
 
 void ImageContainer::_linearToSRGB(bool preserveAlpha) {
     if (getHDR()) {
-        return;
+        std::fprintf(stderr, "Warning: HDR linear-to-sRGB conversion may produce incorrect results.\n");
     }
 
     LCMSColorProfileRelease(_colorProfile);
@@ -1921,8 +1842,8 @@ void ImageContainer::_linearToSRGB(bool preserveAlpha) {
 
 
 void ImageContainer::_sRGBToFloat16Linear(bool preserveAlpha) {
-    if (getHDR()) {
-        return;
+    if (getHDR() && _pixelFormat.componentType == PixelComponentType::uint8) {
+        std::fprintf(stderr, "Warning: HDR sRGB-to-linear conversion may produce incorrect results.\n");
     }
 
     LCMSColorProfileRelease(_colorProfile);
@@ -1981,7 +1902,7 @@ void ImageContainer::_sRGBToFloat16Linear(bool preserveAlpha) {
 
 void ImageContainer::_linearToUInt8sRGB(bool preserveAlpha) {
     if (getHDR()) {
-        return;
+        std::fprintf(stderr, "Warning: HDR linear-to-8-bit sRGB conversion may produce incorrect results.\n");
     }
 
     LCMSColorProfileRelease(_colorProfile);
@@ -2158,10 +2079,6 @@ ImageContainer* fn_nonnull ImageContainer::createPromoted(PixelComponentType com
 
 
 ImageContainer* fn_nullable ImageContainer::createResampled(ResamplingAlgorithm algorithm, float quality, long width, long height, long depth, bool renormalize, ImageToolsError* fn_nullable error fn_noescape, void* fn_nullable userInfo fn_noescape, ImageToolsProgressCallback fn_nullable progressCallback fn_noescape) {
-    if (getHDR()) {
-        ImageToolsError::set(error, "HDR resampling is unsupported");
-        return nullptr;
-    }
     auto imageCopy = copy();
     imageCopy->_resample(algorithm, quality, width, height, depth, renormalize, userInfo, progressCallback);
     return imageCopy;

@@ -64,7 +64,8 @@ public extension ImageContainer {
                     case (.hlg, .bt709):
                         name = CGColorSpace.itur_709_HLG
                     default:
-                        throw ImageToolsError.other("Unsupported or unspecified HDR color space")
+                        //throw ImageToolsError.other("Unsupported or unspecified HDR color space")
+                        name = CGColorSpace.extendedLinearDisplayP3
                     }
                     guard let space = CGColorSpace(name: name) else {
                         throw ImageToolsError.other("HDR color space unavailable")
